@@ -549,6 +549,11 @@ impl TerminalPane {
             return;
         };
         cx.stop_propagation();
+        // Keys sent now would be lost. The status says typing is paused; the window makes a
+        // new pane once it's back.
+        if self.control.is_closed() {
+            return;
+        }
         {
             let mut shared = self.term();
             // Typing clears a selection and returns the view to the bottom, as in Ghostty.
@@ -565,6 +570,9 @@ impl TerminalPane {
     }
 
     fn send_event(&self, kind: &str, payload: Value) {
+        if self.control.is_closed() {
+            return;
+        }
         self.control.send(
             "block.event",
             json!({
@@ -938,7 +946,8 @@ impl TerminalPane {
         let width = bounds.size.width - px(SCROLLBAR_WIDTH);
         let cols = ((width / cell.width).floor() as u16).max(2);
         let rows = ((bounds.size.height / cell.height).floor() as u16).max(1);
-        if self.requested == Some((cols, rows)) || self.status.is_some() {
+        if self.requested == Some((cols, rows)) || self.status.is_some() || self.control.is_closed()
+        {
             return;
         }
         self.requested = Some((cols, rows));
@@ -958,6 +967,9 @@ impl TerminalPane {
     }
 
     pub fn status(&self) -> Option<String> {
+        if self.control.is_closed() && self.exit_code.is_none() {
+            return Some("Disconnected · typing is paused".into());
+        }
         self.status.clone().or_else(|| {
             self.exit_code
                 .map(|code| format!("Process exited with code {code}"))

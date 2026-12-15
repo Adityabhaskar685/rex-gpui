@@ -102,9 +102,12 @@ name for one run.
   Enter to apply the first match. See [Themes](#themes).
 - **Sidebar.** The sidebar button lists every session and the current session's tabs.
 - **Losing the server.** When the connection to the server drops, a banner says so and
-  the window reconnects on its own, trying again every few seconds, then comes back to the
-  same session. A remote server is also checked every 15 seconds, so a connection that died
-  silently, as after the laptop sleeps, is noticed too.
+  the window reconnects on its own, waiting longer between tries up to 15 seconds, then
+  comes back to the same session. A remote server is also asked to answer every 10 seconds,
+  so a connection that died silently, as after the laptop sleeps or a VPN drops, shows
+  within about 20 seconds. A reconnect counts only once the server answers, not just when
+  it accepts the connection. While the window is disconnected, panes say so and ignore
+  typing rather than sending keys that would be lost.
 - **Resizing panes.** Drag the border between two panes; the sizes are saved on the server.
 - **Shortcuts.** The keyboard button in the title bar, or ctrl-shift-k, lists every
   shortcut, with any you've changed.

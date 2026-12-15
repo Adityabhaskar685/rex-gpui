@@ -32,9 +32,11 @@ use theme_menu::ThemeMenu;
 
 /// How long to wait before the first attempt to reconnect, and at most between attempts.
 const RECONNECT_FIRST_DELAY: std::time::Duration = std::time::Duration::from_millis(500);
-const RECONNECT_MAX_DELAY: std::time::Duration = std::time::Duration::from_secs(8);
-/// How often to check that a remote server still answers.
-const HEARTBEAT_INTERVAL: std::time::Duration = std::time::Duration::from_secs(15);
+const RECONNECT_MAX_DELAY: std::time::Duration = std::time::Duration::from_secs(15);
+/// How often to check that a remote server still answers, and how long it has to answer.
+/// A dropped connection shows within the two together.
+const HEARTBEAT_INTERVAL: std::time::Duration = std::time::Duration::from_secs(10);
+const HEARTBEAT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 const SHELL: &str = "com.superlogical.terminal.shell";
 
@@ -201,27 +203,47 @@ impl Workspace {
     /// they hold the old connection, so they're replaced once the session is attached again.
     fn reconnect(&mut self, cx: &mut Context<Self>) {
         self._heartbeat = Task::ready(());
+        // Close the old connection now: its socket goes at once, and the panes see that it's
+        // gone and stop taking keys that would be lost.
+        self.control.close();
+        self.redraw_panes(cx);
         let endpoint = self.control.endpoint.clone();
         let session = self.session_id();
         let name = self.host_title();
-        self.reconnecting = Some(format!("Lost the connection to {name}. Reconnecting…"));
+        self.reconnecting = Some(format!(
+            "Lost the connection to {name}. Reconnecting… Typing is paused."
+        ));
         cx.notify();
         self._reconnect = cx.spawn(async move |this, cx| {
             let mut delay = RECONNECT_FIRST_DELAY;
             loop {
                 cx.background_executor().timer(delay).await;
                 let target = endpoint.clone();
-                // Don't start a local server that was stopped on purpose; wait for it.
+                // Don't start a local server that was stopped on purpose; wait for it. A
+                // server that takes the connection but doesn't answer, as when a VPN passes
+                // new connections and not their traffic, isn't back yet.
                 let result = crate::runtime()
-                    .spawn(async move { Control::connect(&[target], false).await })
+                    .spawn(async move {
+                        let (control, events) = Control::connect(&[target], false).await?;
+                        let probe = control
+                            .request_within("session.list", json!({}), HEARTBEAT_TIMEOUT)
+                            .await;
+                        match probe {
+                            Ok(_) => anyhow::Ok((control, events)),
+                            Err(err) => {
+                                control.close();
+                                Err(err.context("connected, but the server didn't answer"))
+                            }
+                        }
+                    })
                     .await
                     .map_err(anyhow::Error::from)
                     .and_then(|result| result);
+                let next = (delay * 2).min(RECONNECT_MAX_DELAY);
                 let done = this.update(cx, |this, cx| match result {
                     Ok((control, events)) => {
                         log::info!("reconnected to {}", control.endpoint);
-                        let old = std::mem::replace(&mut this.control, control);
-                        old.close();
+                        this.control = control;
                         this.reconnecting = None;
                         this.error = None;
                         this.start(events, session.clone(), true, cx);
@@ -231,8 +253,8 @@ impl Workspace {
                     Err(err) => {
                         log::info!("reconnecting to {endpoint}: {err:#}");
                         this.reconnecting = Some(format!(
-                            "Lost the connection to {name}. Trying again in {}s…",
-                            (delay * 2).min(RECONNECT_MAX_DELAY).as_secs()
+                            "Lost the connection to {name}. Trying again in {}s… Typing is paused.",
+                            next.as_secs()
                         ));
                         cx.notify();
                         false
@@ -242,7 +264,7 @@ impl Workspace {
                 if done.unwrap_or(true) {
                     return;
                 }
-                delay = (delay * 2).min(RECONNECT_MAX_DELAY);
+                delay = next;
             }
         });
     }
@@ -259,7 +281,10 @@ impl Workspace {
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(HEARTBEAT_INTERVAL).await;
-                if let Err(err) = control.call("session.list", json!({})).await {
+                let answer = control
+                    .request_within("session.list", json!({}), HEARTBEAT_TIMEOUT)
+                    .await;
+                if let Err(err) = answer {
                     log::warn!("the server stopped answering: {err:#}");
                     let _ = this.update(cx, |this, cx| {
                         // Stop following the dead connection's events, which may never end.

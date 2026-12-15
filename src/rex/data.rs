@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use tokio::sync::oneshot;
 use tokio_tungstenite::tungstenite::Message;
 
-use super::control::Control;
+use super::control::{CLOSE_TIMEOUT, Control};
 use super::endpoint::{CONNECT_TIMEOUT, Endpoint};
 
 const SUBPROTOCOL: &str = "rex.data.terminal.v1";
@@ -111,8 +111,9 @@ async fn pump(
         let msg = tokio::select! {
             msg = ws.next() => msg,
             _ = &mut cancelled => {
-                // Status 1000 ends the stream rather than leaving it waiting for a resume.
-                let _ = ws.close(None).await;
+                // Status 1000 ends the stream rather than leaving it waiting for a resume. Over
+                // a dead connection it may never go out: drop the socket soon regardless.
+                let _ = tokio::time::timeout(CLOSE_TIMEOUT, ws.close(None)).await;
                 return Ok(());
             }
         };
