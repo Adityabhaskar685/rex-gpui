@@ -133,6 +133,12 @@ async fn run(
             Ok(Ended::Lost { reason, was_live }) => (reason, was_live),
             Err(reason) => (reason, false),
         };
+        // The window's connection to the server is gone. It makes new panes once it
+        // reconnects, so this one has nothing to retry with.
+        if pipe.control.is_closed() {
+            pipe.send(MirrorEvent::Status(Some("Disconnected".into())));
+            return;
+        }
         // The server no longer has the block: nothing to reconnect to.
         if format!("{reason:#}").contains("not_found") {
             pipe.send(MirrorEvent::Status(Some("Closed".into())));
